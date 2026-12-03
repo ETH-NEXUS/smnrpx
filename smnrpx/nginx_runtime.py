@@ -45,7 +45,7 @@ def check_nginx_syntax():
 def prepare_nginx_for_cert_request(cfg, env: Environment):
     with open(SMNRP_NGINX_CONFIG, "w", encoding="utf-8") as config_file:
         template = env.get_template("smnrp.conf.j2")
-        config_file.write(template.render(certrequest=True, domains=cfg.domains))
+        config_file.write(template.render(certrequest=True, domains=cfg.domains, nginx=cfg.get("nginx", {})))
     check_nginx_syntax()
 
     nginx = subprocess.Popen(

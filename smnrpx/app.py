@@ -167,7 +167,7 @@ def _render_nginx_config(cfg: Box, env: Environment):
 def _render_final_smnrp_conf(cfg: Box, env: Environment):
     with open(SMNRP_NGINX_CONFIG, "w", encoding="utf-8") as config_file:
         template = env.get_template("smnrp.conf.j2")
-        config_file.write(template.render(certrequest=False, domains=cfg.domains))
+        config_file.write(template.render(certrequest=False, domains=cfg.domains, nginx=cfg.get("nginx", {})))
 
 
 def _exec_foreground_process(renew_certificates: bool):

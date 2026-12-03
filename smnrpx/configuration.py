@@ -91,6 +91,14 @@ def check_smnrp_config(config):
         schema = yamale.make_schema("/smnrp_schema.yml")
         config_data = yamale.make_data(content=yaml.safe_dump(config))
         yamale.validate(schema, config_data)
+        for domain_name, domain in config["domains"].items():
+            if domain.get("allow_tls1.2") and not config.get("nginx", {}).get("allow_classical_key_exchange"):
+                print(
+                    f"❌ Domain '{domain_name}': allow_tls1.2 requires "
+                    "nginx.allow_classical_key_exchange: true; TLS 1.2 cannot use "
+                    "the required post-quantum key exchange."
+                )
+                raise SystemExit(4)
         print("✅ SMNRP configuration is valid")
     except YamaleError as exc:
         print("❌ SMNRP configuration validation failed, findings:")

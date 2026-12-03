@@ -10,7 +10,7 @@ from smnrpx.configuration import apply_defaults
 
 
 def _render_smnrp_conf(
-    domains: dict, certrequest: bool = False, with_defaults: bool = False
+    domains: dict, certrequest: bool = False, with_defaults: bool = False, nginx: dict | None = None
 ) -> str:
     cfg = Box({"domains": domains})
     if with_defaults:
@@ -21,7 +21,7 @@ def _render_smnrp_conf(
         lstrip_blocks=True,
     )
     template = env.get_template("smnrp.conf.j2")
-    return template.render(certrequest=certrequest, domains=cfg.domains)
+    return template.render(certrequest=certrequest, domains=cfg.domains, nginx=nginx or {})
 
 
 def _location_block(rendered: str, uri: str) -> str:
@@ -321,11 +321,40 @@ def test_allow_tls1_2_enables_tls12_and_tls13():
                 "allow_tls1.2": True,
                 "disable_ocsp_stapling": False,
             }
-        }
+        },
+        nginx={"allow_classical_key_exchange": True},
     )
 
     assert "ssl_protocols TLSv1.2 TLSv1.3;" in rendered
     assert "ssl_protocols TLSv1.3;" not in rendered
+
+
+@pytest.mark.parametrize("with_defaults", [False, True])
+def test_tls_requires_hybrid_key_exchange_by_default(with_defaults):
+    rendered = _render_smnrp_conf(
+        {"example.org": {"cert": "self-signed"}}, with_defaults=with_defaults
+    )
+
+    assert "ssl_protocols TLSv1.3;" in rendered
+    assert "ssl_ecdh_curve X25519MLKEM768;" in rendered
+    assert "ssl_session_cache shared:le_nginx_SSL_PQ:10m;" in rendered
+
+
+def test_classical_fallback_applies_to_all_domains_and_keeps_hybrid_preference():
+    rendered = _render_smnrp_conf(
+        {
+            "first.example.org": {"cert": "self-signed"},
+            "second.example.org": {"cert": "self-signed"},
+        },
+        with_defaults=True,
+        nginx={"allow_classical_key_exchange": True},
+    )
+
+    assert "ssl_ecdh_curve X25519MLKEM768;" not in rendered
+    assert rendered.count("ssl_ecdh_curve X25519MLKEM768/X25519:prime256v1:secp384r1;") == 2
+    assert rendered.count("ssl_protocols TLSv1.3;") == 2
+    assert "ssl_protocols TLSv1.2" not in rendered
+    assert "ssl_session_cache shared:le_nginx_SSL:10m;" in rendered
 
 
 def test_ocsp_stapling_is_enabled_by_default_for_letsencrypt_and_can_be_disabled():

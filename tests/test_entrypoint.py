@@ -257,6 +257,34 @@ domains:
     yamale.validate(schema, data)
 
 
+@pytest.mark.parametrize(
+    "options, nginx, valid",
+    [
+        ({}, {}, True),
+        ({}, {"allow_classical_key_exchange": False}, True),
+        ({}, {"allow_classical_key_exchange": True}, True),
+        ({"allow_tls1.2": True}, {}, False),
+        ({"allow_tls1.2": True}, {"allow_classical_key_exchange": False}, False),
+        ({"allow_tls1.2": True}, {"allow_classical_key_exchange": True}, True),
+        ({}, {"allow_classical_key_exchange": "true"}, False),
+        ({"allow_classical_key_exchange": True}, {}, False),
+    ],
+)
+def test_validate_tls_policy(monkeypatch, capsys, options, nginx, valid):
+    schema = yamale.make_schema(str(Path(__file__).resolve().parents[1] / "smnrp_schema.yml"))
+    monkeypatch.setattr(configuration.yamale, "make_schema", lambda _: schema)
+    config = {"domains": {"example.org": options}, "nginx": nginx}
+
+    if valid:
+        configuration.check_smnrp_config(config)
+    else:
+        with pytest.raises(SystemExit) as exc:
+            configuration.check_smnrp_config(config)
+        assert exc.value.code == 4
+        if options.get("allow_tls1.2"):
+            assert "allow_tls1.2 requires nginx.allow_classical_key_exchange: true" in capsys.readouterr().out
+
+
 def test_compute_domain_hash_is_stable_for_san_order():
     a = Box({"sans": ["b.example.org", "a.example.org"], "cert": "letsencrypt"})
     b = Box({"sans": ["a.example.org", "b.example.org"], "cert": "letsencrypt"})

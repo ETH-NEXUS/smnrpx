@@ -60,6 +60,7 @@ domains:
           uri: /redir
           url: http://google.com
 nginx:
+  allow_classical_key_exchange: false
   create_dhparams: true
   log_format: >
     '[$status] '

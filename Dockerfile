@@ -30,6 +30,13 @@ RUN apt-get update \
     python3-pip \
   && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/* /var/tmp/*
 
+# Fail the build if nginx's linked TLS library cannot enforce hybrid key exchange.
+RUN printf '%s\n' 'events {}' \
+    'http { server { listen 127.0.0.1:9443 ssl; ssl_reject_handshake on; ssl_protocols TLSv1.3; ssl_ecdh_curve X25519MLKEM768; } }' \
+    > /tmp/pqc-check.conf \
+  && nginx -t -c /tmp/pqc-check.conf \
+  && rm /tmp/pqc-check.conf
+
 # Create runtime directories
 RUN mkdir -p \
   /etc/letsencrypt \
