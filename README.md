@@ -117,7 +117,7 @@ domains:
     client_max_body_size: 1m
     client_body_buffer_size: 1k
     large_client_header_buffers: 2 1k
-    allow_tls1.2: true
+    allow_tls1.2: false
     disable_ocsp_stapling: true
 
   search.7f000001.nip.io:
@@ -290,11 +290,44 @@ A domain contains different `upstreams`, `locations` and additional configuratio
 - `absolute_redirect`: true or false, to set nginx `absolute_redirect on|off` at server level. If omitted, nginx default behavior applies (on).
 - `redirect_www`: true or false, to redirect `www.<domain_name>` to `<domain_name>`. When enabled, SMNRP*X* also includes `www.<domain_name>` in the certificate SANs.
 - `redirect_from`: List of host names that are answered with a `301` to `<domain_name>`, keeping path and query. Typically former domains after a migration. Like `redirect_www`, these names are served by the same vhost, so SMNRP*X* adds them to the certificate SANs (with `cert: own` your mounted certificate needs to cover them). Entries equal to `<domain_name>` are ignored.
-- `allow_tls1.2`: true or false, if you want to support also tls1.2. Default only supports tls1.3
+- `allow_tls1.2`: Allow TLS 1.2 in addition to TLS 1.3. Default is `false`. Requires `nginx.allow_classical_key_exchange: true`; otherwise startup fails. See [TLS and post-quantum key exchange](#tls-and-post-quantum-key-exchange).
 - `disable_ocsp_stapling`: true or false, if you want to disable ocsp stapling. Default is false.
 - `allow_host_sni_mismatch`: true or false. By default, an https request whose `Host` header differs from the TLS server name (SNI) gets `421 Misdirected Request`. This matters behind a TLS passthrough router that allows or denies by SNI (for example Envoy restricting some names to certain networks): without the check, a client could use an allowed name in TLS and reach a restricted vhost through its `Host` header. Browsers retry on a new connection after a `421`, so HTTP/2 connection reuse across names that share a certificate keeps working. nginx picks the vhost by the `Host` header, so the setting belongs to the domain that is requested: with `allow_host_sni_mismatch: true` on `app.example.org`, requests with `Host: app.example.org` are accepted whatever the TLS server name was. Set it only for a domain that must accept such requests. Plain http is not affected.
 - `oauth_url`: Optional oauth2-proxy base URL (for example `https://proxy.auth.nexus.ethz.ch/oauth2/`). If set, all `proxy` and `alias` locations get an auth check against `<oauth_url>/auth`. On `401`, requests are redirected to `/oauth2/start?rd=<original_url>`.
   The oauth2-proxy `redirect_url` must point back to the protected domain, for example `https://app.example.org/oauth2/callback`, and that exact callback URL must be allowed by the OAuth provider.
+
+### TLS and post-quantum key exchange
+
+HTTPS requires **TLS 1.3 with hybrid `X25519MLKEM768` key exchange by default**.
+Clients that do not support this group cannot connect. This is a breaking change
+for older browsers, TLS libraries, health checks, and other automated clients.
+Nginx must use OpenSSL 3.5 or newer with this group available; the Docker build
+checks support and fails if it is missing. There is no automatic classical fallback.
+The global option `nginx.allow_classical_key_exchange` defaults to `false`.
+
+To explicitly allow classical key exchange for the entire instance:
+
+```yaml
+nginx:
+  allow_classical_key_exchange: true
+```
+
+With fallback enabled, TLS 1.3 still prefers `X25519MLKEM768`, including when a
+client initially sends only a classical key share. Clients without hybrid support
+can use `X25519`, `prime256v1`, or `secp384r1`. Classical connections, including
+all TLS 1.2 connections, do **not** receive post-quantum protection.
+TLS 1.2 still requires `allow_tls1.2: true` on a domain. Existing configurations
+with that setting must also opt into classical key exchange or remove it.
+
+The fallback setting is global because Nginx/OpenSSL can use the first virtual
+host's TLS groups for other domains on the same listener. Per-domain group lists
+would not reliably enforce the policy. Use separate instances if some domains
+must require hybrid exchange while others need classical compatibility.
+
+This protects the confidentiality of the client-to-proxy TLS connection against
+future decryption of recorded traffic. It does not provide post-quantum certificate
+authentication: RSA/ECDSA certificates remain classical. HTTP-only domains and
+connections from the proxy to upstream servers are outside this TLS policy.
 
 ### `upstreams`
 
