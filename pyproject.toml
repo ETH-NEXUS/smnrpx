@@ -10,7 +10,7 @@ maintainers = [
 ]
 dependencies = [
   "jinja2>=3.1.6",
-  "python-box[all]~=8.0",
+  "python-box[all]~=8.1",
   "pyyaml==6.0.4",
   "subprocess-tee>=0.4.2",
   "yamale>=6.1.0",
@@ -32,7 +32,7 @@ convention = "pep257"
 
 [dependency-groups]
 dev = [
-    "djlint>=1.54.0",
+    "djlint>=1.54.5",
     "pytest>=9.2.0",
 ]
 
