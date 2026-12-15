@@ -44,7 +44,8 @@ http {
     gzip  on;
 
     # Hardening values (https://www.acunetix.com/blog/web-security-zone/hardening-nginx/)
-    # This is now in the server section per vhost
+    # Hide the nginx version globally; individual vhosts can still override server_tokens.
+    server_tokens off;
     ###
     
     # Increase proxy headers hash
