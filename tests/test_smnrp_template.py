@@ -802,3 +802,21 @@ def test_server_tokens_is_rendered_once_without_https():
     rendered = _render_smnrp_conf({"example.org": {"disable_https": True}}, with_defaults=True)
 
     assert rendered.count("server_tokens off;") == 1
+
+
+def _render_nginx_conf(modules: list | None = None, nginx: dict | None = None) -> str:
+    env = Environment(
+        loader=FileSystemLoader(str(Path(__file__).resolve().parents[1] / "templates")),
+        trim_blocks=True,
+        lstrip_blocks=True,
+    )
+    template = env.get_template("nginx.conf.j2")
+    return template.render(modules=modules, nginx=nginx)
+
+
+def test_nginx_conf_disables_server_tokens_in_http_block():
+    rendered = _render_nginx_conf()
+    http_block = rendered.split("http {", 1)[1]
+
+    assert "server_tokens off;" in http_block
+    assert http_block.index("server_tokens off;") < http_block.index("include /etc/nginx/conf.d/*.conf;")
