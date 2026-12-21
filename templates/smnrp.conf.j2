@@ -1,23 +1,46 @@
-{% macro security_headers(csp_value, include_cache_control=true) -%}
-add_header Strict-Transport-Security "max-age=31536000; includeSubdomains; preload";
-
+{% macro hide_upstream_headers(csp_value, disable_cache=false) -%}
+proxy_hide_header Strict-Transport-Security;
 proxy_hide_header Referrer-Policy;
-add_header Referrer-Policy strict-origin-when-cross-origin;
-
-add_header X-Frame-Options "SAMEORIGIN";
-add_header X-Content-Type-Options nosniff;
-{% if include_cache_control %}
-add_header Cache-Control no-cache="Set-Cookie";
+proxy_hide_header X-Frame-Options;
+proxy_hide_header X-Content-Type-Options;
+proxy_hide_header Cache-Control;
+{% if csp_value %}
+proxy_hide_header Content-Security-Policy;
 {% endif %}
+{% if disable_cache %}
+proxy_hide_header Last-Modified;
+{% endif %}
+{%- endmacro %}
 
+{% macro security_headers(csp_value, disable_cache=false) -%}
+add_header Strict-Transport-Security "max-age=31536000; includeSubdomains; preload" always;
+add_header Referrer-Policy strict-origin-when-cross-origin always;
+add_header X-Frame-Options "SAMEORIGIN" always;
+add_header X-Content-Type-Options nosniff always;
 {% if csp_value %}
 add_header Content-Security-Policy "{{ csp_value }}" always;
+{% endif %}
+{% if disable_cache %}
+add_header Last-Modified $date_gmt;
+add_header Cache-Control 'private, no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0' always;
+if_modified_since off;
+expires off;
+etag off;
+{% else %}
+add_header Cache-Control $smnrpx_cache_control always;
 {% endif %}
 {%- endmacro %}
 
 {% macro domain_server_names(domain_name, domain) -%}
 {{ domain_name }}{% for san in domain.get("sans", []) %} {{ san }}{% endfor %}
 {%- endmacro %}
+
+{% if not certrequest %}
+map $upstream_http_cache_control $smnrpx_cache_control {
+    ""      'no-cache="Set-Cookie"';
+    default $upstream_http_cache_control;
+}
+{% endif %}
 
 {% for domain_name, domain in domains.items() %}
 {% if not (certrequest and domain.get("disable_https", false)) %}
@@ -134,7 +157,8 @@ server {
   {% endif %}
 {% endif %} {# END if not domain.disable_https #}
 
-  {{ security_headers(domain.get("csp")) }}
+  {{ hide_upstream_headers(domain.get("csp")) | indent(2) }}
+  {{ security_headers(domain.get("csp")) | indent(2) }}
 
   proxy_read_timeout 180s;
   proxy_buffers 8 32k;
@@ -285,15 +309,11 @@ server {
     auth_request {{ oauth_auth_request_uri }};
     error_page 401 =302 /oauth2/start?rd=$scheme://$http_host$request_uri;
     {% endif %}
-    {% if location.proxy.disable_cache %}
-    {{ security_headers(location.proxy.get("csp", domain.get("csp")), include_cache_control=false) }}
-    add_header Last-Modified $date_gmt;
-    add_header Cache-Control 'private no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0';
-    if_modified_since off;
-    expires off;
-    etag off;
-    {% elif location.proxy.csp %}
-    {{ security_headers(location.proxy.csp) }}
+    {% set csp = location.proxy.csp or domain.get("csp") %}
+    {# Custom directives can override inheritance of both proxy_hide_header and add_header. #}
+    {% if location.proxy.disable_cache or location.proxy.csp or location.proxy.custom %}
+    {{ hide_upstream_headers(csp, location.proxy.disable_cache) | indent(4) }}
+    {{ security_headers(csp, location.proxy.disable_cache) | indent(4) }}
     {% endif %}
     {% if not location.proxy.disable_default_headers %}
     # proxy_redirect off;
@@ -349,12 +369,7 @@ server {
     error_page 401 =302 /oauth2/start?rd=$scheme://$http_host$request_uri;
     {% endif %}
     {% if location.alias.disable_cache %}
-    {{ security_headers(domain.get("csp"), include_cache_control=false) }}
-    add_header Last-Modified $date_gmt;
-    add_header Cache-Control 'private no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0';
-    if_modified_since off;
-    expires off;
-    etag off;
+    {{ security_headers(domain.get("csp"), disable_cache=true) | indent(4) }}
     {% endif %}
     {% if location.alias.internal %}
     internal;

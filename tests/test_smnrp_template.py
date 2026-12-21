@@ -429,6 +429,58 @@ def test_host_sni_check_comes_before_redirect_hosts():
     )
 
 
+def _assert_security_headers(block):
+    for name, value in {
+        "Strict-Transport-Security": '"max-age=31536000; includeSubdomains; preload"',
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "X-Frame-Options": '"SAMEORIGIN"',
+        "X-Content-Type-Options": "nosniff",
+    }.items():
+        assert block.count(f"proxy_hide_header {name};") == 1
+        assert block.count(f"add_header {name} ") == 1
+        assert f"add_header {name} {value} always;" in block
+    assert block.count("proxy_hide_header Cache-Control;") == 1
+    assert block.count("add_header Cache-Control ") == 1
+
+
+def test_server_replaces_security_headers_and_preserves_upstream_cache_policy():
+    rendered = _render_smnrp_conf({"example.org": {}})
+
+    _assert_security_headers(rendered)
+    assert "map $upstream_http_cache_control $smnrpx_cache_control {" in rendered
+    assert 'no-cache="Set-Cookie"' in rendered
+    assert "default $upstream_http_cache_control;" in rendered
+    assert "add_header Cache-Control $smnrpx_cache_control always;" in rendered
+    assert "proxy_hide_header Last-Modified;" not in rendered
+
+
+@pytest.mark.parametrize("directive", ["proxy_hide_header X-Powered-By", "add_header X-App demo"])
+def test_custom_proxy_directives_keep_domain_security_headers(directive):
+    proxy = {
+        "uri": "/app/",
+        "proto": "http",
+        "upstream": "app",
+        "path": "/",
+        "custom": [directive],
+    }
+    rendered = _render_smnrp_conf(
+        {
+            "example.org": {
+                "csp": "default-src 'self'",
+                "upstreams": {"app": ["app:8000"]},
+                "locations": [{"proxy": proxy}],
+            }
+        }
+    )
+    location = _location_block(rendered, "/app/")
+
+    assert f"{directive};" in location
+    _assert_security_headers(location)
+    assert "proxy_hide_header Content-Security-Policy;" in location
+    assert 'add_header Content-Security-Policy "default-src \'self\'" always;' in location
+    assert "add_header Cache-Control $smnrpx_cache_control always;" in location
+
+
 def test_disable_cache_keeps_security_headers_in_location_context():
     rendered = _render_smnrp_conf(
         {
@@ -451,14 +503,16 @@ def test_disable_cache_keeps_security_headers_in_location_context():
         }
     )
 
-    # Security headers are emitted in both server and location context.
-    assert rendered.count('add_header Strict-Transport-Security "max-age=31536000; includeSubdomains; preload";') == 2
-    assert rendered.count('add_header X-Frame-Options "SAMEORIGIN";') == 2
-    assert rendered.count("add_header Referrer-Policy strict-origin-when-cross-origin;") == 2
-
-    # disable_cache locations use the strict cache-control header and avoid duplicating the default one.
-    assert rendered.count('add_header Cache-Control no-cache="Set-Cookie";') == 1
-    assert "add_header Cache-Control 'private no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0';" in rendered
+    location = _location_block(rendered, "/api/")
+    _assert_security_headers(rendered.split("  location /api/ {")[0])
+    _assert_security_headers(location)
+    assert "proxy_hide_header Content-Security-Policy;" not in location
+    assert "proxy_hide_header Last-Modified;" in location
+    assert "add_header Last-Modified $date_gmt;" in location
+    assert (
+        "add_header Cache-Control 'private, no-store, no-cache, must-revalidate, "
+        "proxy-revalidate, max-age=0' always;" in location
+    )
 
 
 def test_domain_csp_is_emitted_only_when_defined():
@@ -480,7 +534,9 @@ def test_domain_csp_is_emitted_only_when_defined():
         }
     )
 
+    assert "proxy_hide_header Content-Security-Policy;" in with_csp
     assert 'add_header Content-Security-Policy "default-src \'self\'" always;' in with_csp
+    assert "proxy_hide_header Content-Security-Policy;" not in without_csp
     assert "add_header Content-Security-Policy" not in without_csp
 
 
@@ -551,11 +607,10 @@ def test_proxy_csp_overrides_domain_csp_and_preserves_location_security_headers(
         'add_header Content-Security-Policy "default-src \'self\' https: data: \'unsafe-inline\'" always;'
         in location_block
     )
-    assert 'add_header Strict-Transport-Security "max-age=31536000; includeSubdomains; preload";' in location_block
-    assert "add_header Referrer-Policy strict-origin-when-cross-origin;" in location_block
-    assert 'add_header X-Frame-Options "SAMEORIGIN";' in location_block
-    assert "add_header X-Content-Type-Options nosniff;" in location_block
-    assert 'add_header Cache-Control no-cache="Set-Cookie";' in location_block
+    _assert_security_headers(location_block)
+    assert "proxy_hide_header Content-Security-Policy;" in location_block
+    assert "proxy_hide_header Last-Modified;" not in location_block
+    assert "add_header Cache-Control $smnrpx_cache_control always;" in location_block
 
 
 def test_no_csp_header_is_emitted_without_domain_or_proxy_csp():

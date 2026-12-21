@@ -382,6 +382,10 @@ locations:
         - proxy_set_header Host $http_host
 ```
 
+SMNRP*X* replaces the app's `Strict-Transport-Security`, `Referrer-Policy`, `X-Frame-Options` and `X-Content-Type-Options` headers with its own values, including on error responses.
+
+The proxy preserves the app's `Cache-Control` policy in a single header and uses `no-cache="Set-Cookie"` when the app supplies none. With `disable_cache: true`, the proxy replaces both `Cache-Control` and `Last-Modified`.
+
 You can use a restrictive domain CSP and make a specific proxy location more permissive:
 
 ```yaml
@@ -569,7 +573,7 @@ Here is an example:
 
 ### `csp`
 
-You can define the default `Content-Security-Policy` header for a domain. If this is not defined, none is used. A `proxy` location can define its own `csp` to replace the domain default for that location. The following example shows the most secure one:
+The proxy passes through the app's `Content-Security-Policy` unless you set `csp` on the domain or proxy location. A location policy takes precedence over the domain policy. Both replace the app's policy.
 
 ```yaml
 csp: default-src 'self' http: https: data: blob: 'unsafe-inline'
