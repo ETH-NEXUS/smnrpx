@@ -6,6 +6,7 @@ from os import path
 from jinja2 import Environment
 
 from smnrpx.constants import SMNRP_NGINX_CONFIG
+from smnrpx.domains import get_certificates, get_default_servers, get_listeners
 
 
 def print_context(filename: str, line_no: int, context: int = 5):
@@ -42,10 +43,20 @@ def check_nginx_syntax():
     print("✅ nginx configuration is ok")
 
 
+def render_smnrp_conf(cfg, env: Environment, certrequest: bool) -> str:
+    return env.get_template("smnrp.conf.j2").render(
+        certrequest=certrequest,
+        domains=cfg.domains,
+        nginx=cfg.get("nginx") or {},
+        listeners=get_listeners(cfg),
+        certificates=get_certificates(cfg),
+        default_servers=get_default_servers(cfg),
+    )
+
+
 def prepare_nginx_for_cert_request(cfg, env: Environment):
     with open(SMNRP_NGINX_CONFIG, "w", encoding="utf-8") as config_file:
-        template = env.get_template("smnrp.conf.j2")
-        config_file.write(template.render(certrequest=True, domains=cfg.domains, nginx=cfg.get("nginx", {})))
+        config_file.write(render_smnrp_conf(cfg, env, certrequest=True))
     check_nginx_syntax()
 
     nginx = subprocess.Popen(

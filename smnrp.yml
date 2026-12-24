@@ -62,6 +62,7 @@ domains:
 nginx:
   allow_classical_key_exchange: false
   create_dhparams: true
+  reject_unknown_hosts: true
   log_format: >
     '[$status] '
     '$remote_addr\t'

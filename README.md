@@ -64,6 +64,8 @@ domains:
 - Customizable `Content-Security-Policy`
 - OCSP stapling [ℹ️](https://www.ssls.com/knowledgebase/what-is-ocsp-stapling/)
 - Basic authentication to specific locations
+- [Client certificates](#client-certificates-mutual-tls) (mutual TLS)
+- `404` for [unknown host names](#unknown-host-names)
 
 ### Additional features
 
@@ -295,6 +297,88 @@ A domain contains different `upstreams`, `locations` and additional configuratio
 - `allow_host_sni_mismatch`: true or false. By default, an https request whose `Host` header differs from the TLS server name (SNI) gets `421 Misdirected Request`. This matters behind a TLS passthrough router that allows or denies by SNI (for example Envoy restricting some names to certain networks): without the check, a client could use an allowed name in TLS and reach a restricted vhost through its `Host` header. Browsers retry on a new connection after a `421`, so HTTP/2 connection reuse across names that share a certificate keeps working. nginx picks the vhost by the `Host` header, so the setting belongs to the domain that is requested: with `allow_host_sni_mismatch: true` on `app.example.org`, requests with `Host: app.example.org` are accepted whatever the TLS server name was. Set it only for a domain that must accept such requests. Plain http is not affected.
 - `oauth_url`: Optional oauth2-proxy base URL (for example `https://proxy.auth.nexus.ethz.ch/oauth2/`). If set, all `proxy` and `alias` locations get an auth check against `<oauth_url>/auth`. On `401`, requests are redirected to `/oauth2/start?rd=<original_url>`.
   The oauth2-proxy `redirect_url` must point back to the protected domain, for example `https://app.example.org/oauth2/callback`, and that exact callback URL must be allowed by the OAuth provider.
+
+- `server_name`: The real host name of this block. Default is the key of the block. See [Several ports for one domain](#several-ports-for-one-domain).
+- `client_ca`: Path of a CA certificate file in the container. If set, only clients that present a certificate issued by this CA are served (mutual TLS), all others get a `400`. See [Client certificates](#client-certificates-mutual-tls).
+
+### Several ports for one domain
+
+Set `server_name` to configure several blocks for the same host, for example with different `locations` on different ports.
+The key of the block is then only a name that you can choose:
+
+```yaml
+domains:
+  dom.org:
+    # public locations on the ports 80 and 443
+    ...
+  internal:
+    server_name: dom.org
+    client_ca: /etc/nginx/tls/client-ca.crt
+    ports:
+      https: 7443
+    ...
+  metrics:
+    server_name: dom.org
+    disable_https: true
+    ports:
+      http: 9090
+    ...
+```
+
+- The blocks of a host share one certificate, stored in `/etc/letsencrypt/live/<server_name>`. It contains the `sans` of all of them. Set `cert` on one block, different values stop the startup.
+- The key is used for everything that belongs to a single block: `/web_root/<key>`, `/etc/nginx/conf.d/custom/<key>` and the upstream names.
+- Two blocks of a host cannot use the same port.
+- Only one block redirects from port 80 by default: the one with the host as its key, otherwise the first one with https. Set `ports.http` to add a redirect to another block.
+- Upstreams and all other settings are not shared, configure them in each block.
+
+Browsers apply the `Strict-Transport-Security` header of a host to all of its ports, so they cannot open a plain http port such as `9090` above once they know the header. Cookies are also shared between the ports of a host.
+
+With Let's Encrypt, the host must be a public domain. SMNRP*X* stops if it is a name like `internal` or `foo.local`.
+
+### Client certificates (mutual TLS)
+
+With `client_ca`, clients need a certificate of your own CA to access any location of the block. SMNRP*X* does not start if the file is missing.
+Nginx checks the certificate for each new TLS session. A client can resume its session for up to 24 hours without a new check.
+To tell the app that the check was successful, pass the result on. Remove the header in all blocks without `client_ca`, otherwise clients could set it themselves:
+
+```yaml
+domains:
+  dom.org:
+    locations:
+      - proxy:
+          ...
+          custom:
+            - proxy_set_header x-client-verify ""
+  internal:
+    server_name: dom.org
+    client_ca: /etc/nginx/tls/client-ca.crt
+    ports:
+      https: 7443
+    locations:
+      - proxy:
+          ...
+          custom:
+            - proxy_set_header x-client-verify $ssl_client_verify
+```
+
+### Unknown host names
+
+A request for a host that is neither a domain nor one of its `sans`, `redirect_from` or `redirect_www` names gets a `404`.
+Until now, the first domain on the port served such requests. This is a breaking change for clients that use an IP address
+or another name, for example health checks on `http://localhost`. Let the client send a configured name, for example with
+`curl -H 'Host: dom.org' http://localhost/`, or add the name to `sans`. With Let's Encrypt, do not add IP addresses to `sans`,
+the certificate request would fail. To restore the previous behavior for the entire instance:
+
+```yaml
+nginx:
+  reject_unknown_hosts: false
+```
+
+For https, nginx has to present a certificate before it can answer. Clients with an unknown name see the certificate of the first
+domain on this port and usually stop with a certificate error before they get the `404`.
+
+If you mount your own nginx configuration with a `default_server` on the same port, nginx does not start because there can only be one.
+Set `reject_unknown_hosts: false` in this case.
 
 ### TLS and post-quantum key exchange
 
@@ -555,6 +639,8 @@ If set to `own` SMNRP will not create any certificate but it requires the follow
 - `/etc/letsencrypt/live/${domain}/fullchain.pem`
 - `/etc/letsencrypt/live/${domain}/privkey.pem`
 
+If the block has a `server_name`, `${domain}` is the `server_name`.
+
 Here is an example:
 
 ```yaml
@@ -593,7 +679,9 @@ domain:
 
 With the `http` you can configure the **http server port** of nginx. Default is `80`.
 With the `https` you can configure the **ssl server port** nginx is listening on. Default is `443`.
-With the `exposed_https` you can configure the **exposed ssl server port** SMNRP*X* is listening on. Default is `443`.
+With the `exposed_https` you can configure the **exposed ssl server port** SMNRP*X* is listening on. Default is `443`, or the `https` port for [additional blocks of a domain](#several-ports-for-one-domain).
+
+Let's Encrypt always validates a domain on port `80` from the internet, so publish the `http` port there.
 
 ## Configure SMNRP*X* using environment variables
 
@@ -634,7 +722,8 @@ domains:
 The block above is used as soon as `SMNRP_OLD_DOMAIN` holds a domain name. It is
 skipped while the variable is unset (the name stays `${SMNRP_OLD_DOMAIN}`) or set to
 an empty value, both of which would otherwise end up as a broken nginx `server_name`.
-SMNRP*X* logs every skipped block and fails if no domain is left.
+SMNRP*X* logs every skipped block and fails if no domain is left. A block is also skipped
+if its `server_name` is not set.
 
 Note that a redirect like the one above needs its own certificate for the old domain.
 If one certificate can cover both names, prefer `redirect_from` on the primary domain.

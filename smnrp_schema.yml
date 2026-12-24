@@ -5,6 +5,8 @@ nginx: include('nginx', required=False)
 domain:
   cert: enum('self-signed', 'own', 'letsencrypt', required=False)
   sans: list(str(), required=False)
+  server_name: regex('^[^ ;{}/]+$', name='host name', required=False, none=False)
+  client_ca: str(min=1, required=False, none=False)
 
   upstreams: map(list(str()), required=False)
 
@@ -86,3 +88,4 @@ nginx:
   allow_classical_key_exchange: bool(required=False)
   create_dhparams: bool(required=False)
   log_format: str(required=False)
+  reject_unknown_hosts: bool(required=False, none=False)

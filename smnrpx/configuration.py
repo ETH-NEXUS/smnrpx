@@ -6,7 +6,14 @@ from box import Box
 from yamale.yamale_error import YamaleError
 
 from smnrpx.constants import DEFAULTS, ENV_VAR_PATTERN
-from smnrpx.domains import get_effective_sans, get_redirect_hosts
+from smnrpx.domains import (
+    get_certificates,
+    get_effective_sans,
+    get_host,
+    get_listeners,
+    get_redirect_hosts,
+    is_public_domain,
+)
 
 
 def apply_defaults(cfg: Box) -> Box:
@@ -17,10 +24,11 @@ def apply_defaults(cfg: Box) -> Box:
         for key, value in DEFAULTS.items():
             if key not in domain:
                 domain[key] = value
-        redirect_hosts = get_redirect_hosts(domain_name, domain)
+        host = get_host(domain_name, domain)
+        redirect_hosts = get_redirect_hosts(host, domain)
         if redirect_hosts:
             domain["redirect_hosts"] = redirect_hosts
-            domain["sans"] = get_effective_sans(domain_name, domain)
+            domain["sans"] = get_effective_sans(host, domain)
     return cfg
 
 
@@ -30,7 +38,7 @@ def drop_unresolved_domains(config):
     A block keyed on '${SOME_VAR}' stays in the configuration as long as the
     variable is unset, and becomes an empty name once it is set to an empty
     value. Both would end up as a broken nginx 'server_name', so such blocks are
-    treated as not configured and skipped.
+    treated as not configured and skipped. The same applies to 'server_name'.
     """
     domains = config.get("domains") if isinstance(config, dict) else None
     if not isinstance(domains, dict):
@@ -45,6 +53,10 @@ def drop_unresolved_domains(config):
             if ENV_VAR_PATTERN.search(domain_name):
                 print(f"⏭️ Skipping domain block '{domain_name}', it is not set")
                 continue
+        server_name = domain.get("server_name") if isinstance(domain, dict) else None
+        if isinstance(server_name, str) and (not server_name.strip() or ENV_VAR_PATTERN.search(server_name)):
+            print(f"⏭️ Skipping domain block '{domain_name}', its server_name is not set")
+            continue
         kept[domain_name] = domain
 
     if domains and not kept:
@@ -86,6 +98,39 @@ def expand_env_vars(value):
     return value
 
 
+def find_domain_errors(config) -> list[str]:
+    errors = []
+    certificates = get_certificates(config)
+    used_ports = {}
+    for domain_name, listener in get_listeners(config).items():
+        domain = config["domains"][domain_name]
+        host = listener["host"]
+        if domain.get("client_ca") and domain.get("disable_https"):
+            errors.append(
+                f"Domain '{domain_name}': client_ca requires https, clients cannot send a certificate over http."
+            )
+        if not domain.get("disable_https") and domain.get("cert") not in (None, certificates[host]["cert"]):
+            errors.append(
+                f"Domain '{domain_name}': cert '{domain['cert']}' differs from '{certificates[host]['cert']}' of "
+                f"another block for '{host}'. All blocks of a host share one certificate."
+            )
+        for port in {listener["http"], listener["https"]} - {None}:
+            other = used_ports.setdefault((host.lower(), port), domain_name)
+            if other != domain_name:
+                errors.append(
+                    f"Domain '{domain_name}': port {port} is already used by '{other}' for '{host}'. "
+                    "Set another port in 'ports'."
+                )
+
+    for host, certificate in certificates.items():
+        if certificate["cert"] == "letsencrypt" and not is_public_domain(host):
+            errors.append(
+                f"'{host}' is not a public domain, Let's Encrypt cannot issue a certificate for it. "
+                "Set 'server_name' to the real domain, or use cert: own or self-signed."
+            )
+    return errors
+
+
 def check_smnrp_config(config):
     try:
         schema = yamale.make_schema("/smnrp_schema.yml")
@@ -99,6 +144,11 @@ def check_smnrp_config(config):
                     "the required post-quantum key exchange."
                 )
                 raise SystemExit(4)
+        errors = find_domain_errors(config)
+        if errors:
+            for error in errors:
+                print(f"❌ {error}")
+            raise SystemExit(4)
         print("✅ SMNRP configuration is valid")
     except YamaleError as exc:
         print("❌ SMNRP configuration validation failed, findings:")

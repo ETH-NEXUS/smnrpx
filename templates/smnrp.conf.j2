@@ -15,11 +15,39 @@ add_header Content-Security-Policy "{{ csp_value }}" always;
 {% endif %}
 {%- endmacro %}
 
+{# Shared with the default servers, nginx takes the TLS policy of a connection from there. #}
+{% macro tls_policy(allow_tls12) -%}
+ssl_dhparam /etc/letsencrypt/dhparams.pem;
+
+{% if allow_tls12 %}
+ssl_protocols TLSv1.2 TLSv1.3;
+{% else %}
+ssl_protocols TLSv1.3;
+{% endif %}
+{% if nginx.get("allow_classical_key_exchange", false) %}
+# Separate group tuples prefer the hybrid exchange even when it needs a retry.
+ssl_ecdh_curve X25519MLKEM768/X25519:prime256v1:secp384r1;
+ssl_session_cache shared:le_nginx_SSL:10m;
+{% else %}
+ssl_ecdh_curve X25519MLKEM768;
+# Do not resume classical sessions after switching back to the strict policy.
+ssl_session_cache shared:le_nginx_SSL_PQ:10m;
+{% endif %}
+ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305;
+ssl_prefer_server_ciphers off;
+
+ssl_session_timeout 1440m;
+ssl_session_tickets off;
+{%- endmacro %}
+
 {% macro domain_server_names(domain_name, domain) -%}
 {{ domain_name }}{% for san in domain.get("sans", []) %} {{ san }}{% endfor %}
 {%- endmacro %}
 
 {% for domain_name, domain in domains.items() %}
+{% set listener = listeners[domain_name] %}
+{% set host = listener.host %}
+{% set https_host = host if listener.exposed_https == 443 else host ~ ":" ~ listener.exposed_https %}
 {% if not (certrequest and domain.get("disable_https", false)) %}
 map $http_upgrade $connection_upgrade {
     default upgrade;
@@ -37,21 +65,18 @@ upstream {{domain_name|replace(".", "_")}}_{{ upstream_name }} {
 {% endfor %}
 {% endif %}
 
+{% if listener.http %}
 server {
-  {% if domain.ports and domain.ports.http %}
-  listen {{ domain.ports.http }};
-  {% else %}
-  listen 80;
-  {% endif %}
+  listen {{ listener.http }};
   http2 on;
-  server_name {{ domain_server_names(domain_name, domain) }};
+  server_name {{ domain_server_names(host, domain) }};
   {% if "absolute_redirect" in domain %}
   absolute_redirect {{ "on" if domain.absolute_redirect else "off" }};
   {% endif %}
   {% if not certrequest and domain.disable_https %}
   {% for redirect_host in domain.get("redirect_hosts", []) %}
   if ($host = {{ redirect_host }}) {
-    return 301 http://{{domain_name}}$request_uri;
+    return 301 http://{{ host }}$request_uri;
   }
   {% endfor %}
   {% endif %}
@@ -61,30 +86,27 @@ server {
   {% if domain.server_tokens %}
   server_tokens {{ domain.server_tokens }};
   {% endif %}
-  {% if certrequest %}
+  # Not redirected, because Let's Encrypt only follows redirects to the ports 80 and 443.
   location /.well-known/acme-challenge/ {
     root /var/www/certbot;
   }
-  {% else %}
+  {% if not certrequest %}
   location / {
-    return 301 https://{{domain_name}}{{':' ~ domain.ports.exposed_https if domain.ports and domain.ports.exposed_https and domain.ports.exposed_https != '443'}}$request_uri;
+    return 301 https://{{ https_host }}$request_uri;
   }
   {% endif %}
   {% endif %}
 {% if not domain.disable_https %}
 } {# We do not close the http server to add the configuration in here #}
 {% endif %}
+{% endif %} {# end of if listener.http #}
 
 {% if not certrequest %}
 {% if not domain.disable_https %}
 server {
-  {% if domain.ports and domain.ports.https %}
-  listen {{ domain.ports.https }} ssl;
-  {% else %}
-  listen 443 ssl;
-  {% endif %}
+  listen {{ listener.https }} ssl;
   http2 on;
-  server_name {{ domain_server_names(domain_name, domain) }};
+  server_name {{ domain_server_names(host, domain) }};
   {% if "absolute_redirect" in domain %}
   absolute_redirect {{ "on" if domain.absolute_redirect else "off" }};
   {% endif %}
@@ -96,37 +118,23 @@ server {
   {% endif %}
   {% for redirect_host in domain.get("redirect_hosts", []) %}
   if ($host = {{ redirect_host }}) {
-    return 301 https://{{domain_name}}{{':' ~ domain.ports.exposed_https if domain.ports and domain.ports.exposed_https and domain.ports.exposed_https != '443'}}$request_uri;
+    return 301 https://{{ https_host }}$request_uri;
   }
   {% endfor %}
 
-  ssl_certificate "/etc/letsencrypt/live/{{ domain_name }}/fullchain.pem";
-  ssl_certificate_key "/etc/letsencrypt/live/{{ domain_name }}/privkey.pem";
+  ssl_certificate "/etc/letsencrypt/live/{{ host }}/fullchain.pem";
+  ssl_certificate_key "/etc/letsencrypt/live/{{ host }}/privkey.pem";
 
-  ssl_dhparam /etc/letsencrypt/dhparams.pem;
+  {{ tls_policy(domain.get("allow_tls1.2", false)) | indent(2) }}
 
-  {% if domain.get("allow_tls1.2", false) %}
-  ssl_protocols TLSv1.2 TLSv1.3;
-  {% else %}
-  ssl_protocols TLSv1.3;
+  {% if domain.client_ca %}
+  # Only clients with a certificate from this CA are served, the others get a 400.
+  ssl_client_certificate "{{ domain.client_ca }}";
+  ssl_verify_client on;
+  ssl_verify_depth 2;
   {% endif %}
-  {% if nginx is defined and nginx.get("allow_classical_key_exchange", false) %}
-  # Separate group tuples prefer the hybrid exchange even when it needs a retry.
-  ssl_ecdh_curve X25519MLKEM768/X25519:prime256v1:secp384r1;
-  ssl_session_cache shared:le_nginx_SSL:10m;
-  {% else %}
-  ssl_ecdh_curve X25519MLKEM768;
-  # Do not resume classical sessions after switching back to the strict policy.
-  ssl_session_cache shared:le_nginx_SSL_PQ:10m;
-  {% endif %}
-  ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305;
-  ssl_prefer_server_ciphers off;
 
-  ssl_session_timeout 1440m;
-  ssl_session_tickets off;
-
-  {% set cert_type = domain.get("cert", "letsencrypt") %}
-  {% if cert_type != 'self-signed' and not domain.get("disable_ocsp_stapling", false) %}
+  {% if certificates[host].cert != 'self-signed' and not domain.get("disable_ocsp_stapling", false) %}
   ssl_stapling on;
   ssl_stapling_verify on;
   resolver 8.8.8.8 8.8.4.4 valid=300s;
@@ -384,3 +392,29 @@ server {
 {% endif %} {# end of if not certrequest #}
 {% endif %} {# end of certrequest disabled https skip #}
 {% endfor %} {# end for domains #}
+
+{% if not certrequest %}
+{% for server in default_servers %}
+# Hosts that match no domain block on this port. Without this server, nginx uses the first block.
+server {
+  listen {{ server.port }}{{ " ssl" if server.certificate }} default_server;
+  http2 on;
+  large_client_header_buffers {{ server.large_client_header_buffers }};
+  {% if server.certificate %}
+  ssl_certificate "/etc/letsencrypt/live/{{ server.certificate }}/fullchain.pem";
+  ssl_certificate_key "/etc/letsencrypt/live/{{ server.certificate }}/privkey.pem";
+
+  {{ tls_policy(server.allow_tls12) | indent(2) }}
+  {% else %}
+  # A certificate can contain names of blocks that do not listen on this port.
+  location /.well-known/acme-challenge/ {
+    root /var/www/certbot;
+  }
+  {% endif %}
+
+  location / {
+    return 404;
+  }
+}
+{% endfor %}
+{% endif %}

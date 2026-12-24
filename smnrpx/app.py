@@ -23,12 +23,13 @@ from smnrpx.constants import (
     SMNRP_CONFIG,
     SMNRP_NGINX_CONFIG,
 )
-from smnrpx.domains import get_grouped_domains
+from smnrpx.domains import get_certificates, get_grouped_domains
 from smnrpx.nginx_runtime import (
     check_nginx_syntax,
     kill_nginx,
     prepare_nginx_for_cert_request,
     remove_default_nginx_conf,
+    render_smnrp_conf,
 )
 
 
@@ -114,11 +115,11 @@ def _process_domain_certificates(cfg: Box, env: Environment):
 
         if "disable_https" in domain and domain.disable_https:
             print(f"⚠️ HTTPS is disabled for domain '{domain_name}'")
-            continue
 
-        if "cert" in domain and domain.cert == "self-signed":
-            print(f"✅ using self-signed certificate for domain '{domain_name}'")
-            live = f"{LIVE}/{domain_name}"
+    for host, certificate in get_certificates(cfg).items():
+        if certificate["cert"] == "self-signed":
+            print(f"✅ using self-signed certificate for domain '{host}'")
+            live = f"{LIVE}/{host}"
             makedirs(live, exist_ok=True)
             csr_config = path.join(live, "csr.conf")
             privkey = path.join(live, "privkey.pem")
@@ -127,7 +128,7 @@ def _process_domain_certificates(cfg: Box, env: Environment):
             if not path.isfile(fullchain) or not path.isfile(privkey):
                 with open(csr_config, "w", encoding="utf-8") as csr:
                     template = env.get_template("csr.conf.j2")
-                    csr.write(template.render(domain_name=domain_name, domain=domain))
+                    csr.write(template.render(domain_name=host, domain=certificate))
                 try:
                     cmd = [
                         "openssl",
@@ -147,13 +148,13 @@ def _process_domain_certificates(cfg: Box, env: Environment):
                     ]
                     subprocess.run(cmd, check=True)
                 except subprocess.CalledProcessError as exc:
-                    print(f"❌ Cannot create self-signed certificate for domain '{domain_name}'")
+                    print(f"❌ Cannot create self-signed certificate for domain '{host}'")
                     print("Certificate Signing Request Config:")
                     with open(path.join(live, "csr.conf"), encoding="utf-8") as handle:
                         print(handle.read())
                     raise SystemExit(7) from exc
-        elif "cert" in domain and domain.cert == "own":
-            print(f"✅ using own certificate for domain '{domain_name}'")
+        elif certificate["cert"] == "own":
+            print(f"✅ using own certificate for domain '{host}'")
 
 
 def _render_nginx_config(cfg: Box, env: Environment):
@@ -166,8 +167,7 @@ def _render_nginx_config(cfg: Box, env: Environment):
 
 def _render_final_smnrp_conf(cfg: Box, env: Environment):
     with open(SMNRP_NGINX_CONFIG, "w", encoding="utf-8") as config_file:
-        template = env.get_template("smnrp.conf.j2")
-        config_file.write(template.render(certrequest=False, domains=cfg.domains, nginx=cfg.get("nginx", {})))
+        config_file.write(render_smnrp_conf(cfg, env, certrequest=False))
 
 
 def _exec_foreground_process(renew_certificates: bool):

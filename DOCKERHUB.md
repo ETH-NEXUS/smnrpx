@@ -8,7 +8,8 @@ configuration option, is in the [README on GitHub](https://github.com/ETH-NEXUS/
 - HTTPS certificates from Let's Encrypt (requested and renewed automatically), self-signed, or your own
 - Reverse proxy and load balancing to upstream containers, file serving (`alias`) and redirects
 - High baseline security: TLS 1.3 by default, security headers, an optional `Content-Security-Policy`, OCSP stapling
-- `421` for https requests whose `Host` differs from the TLS server name
+- `404` for unknown host names, `421` for https requests whose `Host` differs from the TLS server name
+- Several ports per domain, client certificates (mutual TLS)
 - Basic authentication, IP allow lists and `auth_request` / oauth2-proxy checks per location
 - Maintenance mode
 

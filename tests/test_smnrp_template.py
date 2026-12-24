@@ -7,12 +7,13 @@ from jinja2 import Environment, FileSystemLoader
 import pytest
 
 from smnrpx.configuration import apply_defaults
+from smnrpx.nginx_runtime import render_smnrp_conf
 
 
 def _render_smnrp_conf(
     domains: dict, certrequest: bool = False, with_defaults: bool = False, nginx: dict | None = None
 ) -> str:
-    cfg = Box({"domains": domains})
+    cfg = Box({"domains": domains, "nginx": nginx or {}})
     if with_defaults:
         cfg = apply_defaults(cfg)
     env = Environment(
@@ -20,8 +21,7 @@ def _render_smnrp_conf(
         trim_blocks=True,
         lstrip_blocks=True,
     )
-    template = env.get_template("smnrp.conf.j2")
-    return template.render(certrequest=certrequest, domains=cfg.domains, nginx=nginx or {})
+    return render_smnrp_conf(cfg, env, certrequest)
 
 
 def _location_block(rendered: str, uri: str) -> str:
@@ -351,8 +351,9 @@ def test_classical_fallback_applies_to_all_domains_and_keeps_hybrid_preference()
     )
 
     assert "ssl_ecdh_curve X25519MLKEM768;" not in rendered
-    assert rendered.count("ssl_ecdh_curve X25519MLKEM768/X25519:prime256v1:secp384r1;") == 2
-    assert rendered.count("ssl_protocols TLSv1.3;") == 2
+    # Both domains and the server for unknown hosts.
+    assert rendered.count("ssl_ecdh_curve X25519MLKEM768/X25519:prime256v1:secp384r1;") == 3
+    assert rendered.count("ssl_protocols TLSv1.3;") == 3
     assert "ssl_protocols TLSv1.2" not in rendered
     assert "ssl_session_cache shared:le_nginx_SSL:10m;" in rendered
 
